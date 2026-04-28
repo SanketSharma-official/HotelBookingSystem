@@ -33,20 +33,15 @@ public class BookingService : IBookingService
 
     public async Task<BookingDto> CreateBookingAsync(BookingCreateDto dto)
     {
-        await using var tx = await _context.Database.BeginTransactionAsync(
-            IsolationLevel.Serializable);
+        await using var tx = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
 
         try
         {
             var room = await _roomRepo.GetByIdAsync(dto.RoomId);
-
-            if (room == null)
-                throw new NotFoundException($"Room {dto.RoomId} not found.");
+            if (room == null) throw new NotFoundException($"Room {dto.RoomId} not found.");
 
             var conflict = await _repo.ExistsOverlapAsync(dto.RoomId, dto.StartDate, dto.EndDate);
-
-            if (conflict)
-                throw new ConflictException("Room is already booked for the selected dates.");
+            if (conflict) throw new ConflictException("Room is already booked for the selected dates.");
 
             var breakdown = _pricing.Calculate(room, dto.StartDate, dto.EndDate);
 
@@ -66,58 +61,52 @@ public class BookingService : IBookingService
 
             return MapToDto(booking, room, null, breakdown);
         }
-        catch (NotFoundException) { await tx.RollbackAsync(); throw; }
-        catch (ConflictException) { await tx.RollbackAsync(); throw; }
-        catch (DbUpdateConcurrencyException)
-        {
-            await tx.RollbackAsync();
-            throw new ConcurrencyException("Booking conflict detected. Please try again.");
-        }
-        catch (Exception)
-        {
-            await tx.RollbackAsync();
-            throw;
-        }
+        catch { await tx.RollbackAsync(); throw; }
     }
 
     public async Task<BookingDto?> GetBookingByIdAsync(int id)
     {
-        var b = await _repo.GetByIdAsync(id);
+        var b = await _context.Bookings
+            .Include(x => x.Room)
+            .Include(x => x.Payment)
+            .FirstOrDefaultAsync(x => x.Id == id);
 
         if (b == null) return null;
 
-        var room      = await _roomRepo.GetByIdAsync(b.RoomId);
-        var breakdown = room != null ? _pricing.Calculate(room, b.StartDate, b.EndDate) : null;
-
-        return MapToDto(b, room, b.Payment, breakdown);
+        var breakdown = b.Room != null ? _pricing.Calculate(b.Room, b.StartDate, b.EndDate) : null;
+        return MapToDto(b, b.Room, b.Payment, breakdown);
     }
 
     public async Task<IEnumerable<BookingDto>> GetAllBookingsAsync()
     {
-        var bookings = await _repo.GetAllAsync();
+        var bookings = await _context.Bookings
+            .Include(b => b.Room)
+            .Include(b => b.Payment)
+            .ToListAsync();
+
         return await MapManyAsync(bookings);
     }
 
     public async Task<IEnumerable<BookingDto>> GetBookingsByUserAsync(int userId)
     {
-        var bookings = await _repo.GetByUserIdAsync(userId);
+        var bookings = await _context.Bookings
+            .Include(b => b.Room)
+            .Include(b => b.Payment)
+            .Where(b => b.UserId == userId)
+            .ToListAsync();
+
         return await MapManyAsync(bookings);
     }
 
     public async Task<bool> CancelBookingAsync(int id)
     {
-        await using var tx = await _context.Database.BeginTransactionAsync(
-            IsolationLevel.Serializable);
+        await using var tx = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
 
         try
         {
-            var b = await _repo.GetByIdAsync(id);
-
-            if (b == null)
-                throw new NotFoundException($"Booking {id} not found.");
-
-            if (b.Status == BookingStatus.Cancelled)
-                throw new BadRequestException("Booking is already cancelled.");
+            var b = await _context.Bookings.Include(x => x.Payment).FirstOrDefaultAsync(x => x.Id == id);
+            if (b == null) throw new NotFoundException($"Booking {id} not found.");
+            if (b.Status == BookingStatus.Cancelled) throw new BadRequestException("Booking is already cancelled.");
 
             if (b.Payment != null && b.Payment.Status == PaymentStatus.Success)
             {
@@ -130,29 +119,15 @@ public class BookingService : IBookingService
 
             await _context.SaveChangesAsync();
             await tx.CommitAsync();
-
             return true;
         }
-        catch (NotFoundException)   { await tx.RollbackAsync(); throw; }
-        catch (BadRequestException) { await tx.RollbackAsync(); throw; }
-        catch (DbUpdateConcurrencyException)
-        {
-            await tx.RollbackAsync();
-            throw new ConcurrencyException("Booking was modified by another process. Please retry.");
-        }
-        catch (Exception)
-        {
-            await tx.RollbackAsync();
-            throw;
-        }
+        catch { await tx.RollbackAsync(); throw; }
     }
 
     public async Task<bool> UpdateBookingAsync(BookingDto dto)
     {
-        var b = await _repo.GetByIdAsync(dto.Id);
-
-        if (b == null)
-            throw new NotFoundException($"Booking {dto.Id} not found.");
+        var b = await _context.Bookings.Include(x => x.Payment).FirstOrDefaultAsync(x => x.Id == dto.Id);
+        if (b == null) throw new NotFoundException($"Booking {dto.Id} not found.");
 
         b.StartDate  = dto.StartDate;
         b.EndDate    = dto.EndDate;
@@ -160,34 +135,22 @@ public class BookingService : IBookingService
         b.TotalPrice = dto.TotalPrice;
 
         _repo.Update(b);
-
-        try
-        {
-            await _context.SaveChangesAsync();
-            return true;
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            throw new ConcurrencyException("Booking was modified by another user. Please retry.");
-        }
+        await _context.SaveChangesAsync();
+        return true;
     }
 
     private async Task<IEnumerable<BookingDto>> MapManyAsync(IEnumerable<Booking> bookings)
     {
         var result = new List<BookingDto>();
-
         foreach (var b in bookings)
         {
-            var room      = await _roomRepo.GetByIdAsync(b.RoomId);
-            var breakdown = room != null ? _pricing.Calculate(room, b.StartDate, b.EndDate) : null;
-            result.Add(MapToDto(b, room, b.Payment, breakdown));
+            var breakdown = b.Room != null ? _pricing.Calculate(b.Room, b.StartDate, b.EndDate) : null;
+            result.Add(MapToDto(b, b.Room, b.Payment, breakdown));
         }
-
         return result;
     }
 
-    private static BookingDto MapToDto(
-        Booking b, Room? room, Payment? payment, PriceBreakdownDto? breakdown) => new()
+    private static BookingDto MapToDto(Booking b, Room? room, Payment? payment, PriceBreakdownDto? breakdown) => new()
     {
         Id         = b.Id,
         UserId     = b.UserId,
@@ -196,7 +159,6 @@ public class BookingService : IBookingService
         EndDate    = b.EndDate,
         Status     = b.Status,
         TotalPrice = b.TotalPrice,
-
         Room = room == null ? null : new RoomDto
         {
             Id         = room.Id,
@@ -204,7 +166,6 @@ public class BookingService : IBookingService
             Type       = room.Type,
             Price      = room.Price
         },
-
         Payment = payment == null ? null : new PaymentDto
         {
             Id        = payment.Id,
@@ -212,7 +173,6 @@ public class BookingService : IBookingService
             Amount    = payment.Amount,
             Status    = payment.Status
         },
-
         PriceBreakdown = breakdown
     };
 }

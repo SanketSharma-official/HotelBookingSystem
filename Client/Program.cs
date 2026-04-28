@@ -238,7 +238,7 @@ class Program
 
         Console.WriteLine("\n  [P] Pay for a pending booking");
         Console.WriteLine("  [V] View payment receipt");
-        Console.WriteLine("  [R] Request refund");
+        // Console.WriteLine("  [R] Request refund");
         Console.WriteLine("  [C] Cancel a booking");
         Console.WriteLine("  [0] Back");
         Console.Write("Choose: ");
@@ -247,93 +247,122 @@ class Program
         {
             case "P": await PayForBooking(bookings);   break;
             case "V": await ViewReceipt(bookings);     break;
-            case "R": await RequestRefund(bookings);   break;
+            // case "R": await RequestRefund(bookings);   break;
             case "C": await CancelMyBooking(bookings); break;
         }
     }
 
-    private static async Task PayForBooking(BookingDto[] bookings)
+private static async Task PayForBooking(BookingDto[] bookings)
+{
+    var payable = bookings
+        .Where(b => b.Status == BookingStatus.Pending
+                 && (b.Payment == null || b.Payment.Status == PaymentStatus.Failed))
+        .ToArray();
+
+    if (payable.Length == 0)
     {
-        var payable = bookings
-            .Where(b => b.Status == BookingStatus.Pending
-                     && (b.Payment == null || b.Payment.Status == PaymentStatus.Failed))
-            .ToArray();
-
-        if (payable.Length == 0)
-        {
-            Console.WriteLine("No pending unpaid bookings.");
-            return;
-        }
-
-        Console.WriteLine("\n--- PENDING BOOKINGS ---");
-        for (int i = 0; i < payable.Length; i++)
-        {
-            var b     = payable[i];
-            var label = b.Payment?.Status == PaymentStatus.Failed ? "[RETRY]" : "[PAY]  ";
-            Console.WriteLine($"  {i + 1}. {label} Booking ID:{b.Id} | " +
-                              $"Room:{b.Room?.RoomNumber ?? b.RoomId.ToString()} | " +
-                              $"{b.StartDate:yyyy-MM-dd} -> {b.EndDate:yyyy-MM-dd} | " +
-                              $"Amount Due: Rs.{b.TotalPrice:F2}");
-        }
-
-        Console.Write("\nEnter number (0 to back): ");
-        if (!int.TryParse(Console.ReadLine(), out var choice) || choice == 0) return;
-        if (choice < 1 || choice > payable.Length) { Console.WriteLine("Invalid."); return; }
-
-        await ProcessPayment(payable[choice - 1]);
+        Console.WriteLine("No pending unpaid bookings.");
+        return;
     }
 
-    private static async Task ProcessPayment(BookingDto booking)
+    Console.WriteLine("\n--- PENDING BOOKINGS ---");
+    for (int i = 0; i < payable.Length; i++)
     {
-        Console.WriteLine("\n--- PAYMENT SUMMARY ---");
-        PrintBookingBreakdown(booking);
-
-        Console.WriteLine("\n  Payment Methods:");
-        Console.WriteLine("    1. Credit / Debit Card  (simulated)");
-        Console.WriteLine("    2. UPI                  (simulated)");
-        Console.WriteLine("    3. Net Banking          (simulated)");
-        Console.Write("Choose method (0 to cancel): ");
-
-        var method = Console.ReadLine();
-        if (method == "0") { Console.WriteLine("Payment cancelled."); return; }
-
-        var methodName = method switch
-        {
-            "1" => "Credit / Debit Card",
-            "2" => "UPI",
-            "3" => "Net Banking",
-            _   => null
-        };
-
-        if (methodName == null) { Console.WriteLine("Invalid method."); return; }
-
-        Console.WriteLine($"\nProcessing Rs.{booking.TotalPrice:F2} via {methodName}...");
-
-        var resp = await _client.PostAsJsonAsync("payment", new PaymentCreateDto
-        {
-            BookingId = booking.Id,
-            Amount    = booking.TotalPrice
-        });
-
-        var body = await resp.Content.ReadAsStringAsync();
-
-        if (!resp.IsSuccessStatusCode)
-        {
-            Console.WriteLine("Payment FAILED");
-            Console.WriteLine("Reason : " + body);
-            Console.WriteLine("Booking remains Pending. Retry from My Bookings.");
-            return;
-        }
-
-        var payment = JsonSerializer.Deserialize<PaymentDto>(body, _json);
-
-        Console.WriteLine("Payment SUCCESSFUL");
-        Console.WriteLine($"  Payment ID : {payment!.Id}");
-        Console.WriteLine($"  Amount     : Rs.{payment.Amount:F2}");
-        Console.WriteLine($"  Method     : {methodName}");
-        Console.WriteLine($"  Status     : {payment.Status}");
-        Console.WriteLine("  Booking    : CONFIRMED");
+        var b     = payable[i];
+        var label = b.Payment?.Status == PaymentStatus.Failed ? "[RETRY]" : "[PAY]  ";
+        Console.WriteLine($"  {i + 1}. {label} Booking ID:{b.Id} | " +
+                          $"Room:{b.Room?.RoomNumber ?? b.RoomId.ToString()} | " +
+                          $"{b.StartDate:yyyy-MM-dd} -> {b.EndDate:yyyy-MM-dd} | " +
+                          $"Amount Due: Rs.{b.TotalPrice:F2}");
     }
+
+    Console.Write("\nEnter number (0 to back): ");
+    if (!int.TryParse(Console.ReadLine(), out var choice) || choice == 0) return;
+    if (choice < 1 || choice > payable.Length) { Console.WriteLine("Invalid."); return; }
+
+    var selected = payable[choice - 1];
+    await ProcessPayment(selected);
+
+    // Refresh the list after payment
+    var refreshed = await _client.GetFromJsonAsync<BookingDto[]>(
+        $"booking/user/{_currentUser!.Id}", _json);
+
+    if (refreshed != null)
+    {
+        Console.WriteLine("\n--- UPDATED BOOKINGS ---");
+        PrintBookingList(refreshed, showUserId: false);
+    }
+}
+
+
+
+private static async Task ProcessPayment(BookingDto booking)
+{
+    Console.WriteLine("\n--- PAYMENT SUMMARY ---");
+    PrintBookingBreakdown(booking);
+
+    Console.WriteLine("\n  Payment Methods:");
+    Console.WriteLine("    1. Credit / Debit Card  (simulated)");
+    Console.WriteLine("    2. UPI                  (simulated)");
+    Console.WriteLine("    3. Net Banking          (simulated)");
+    Console.Write("Choose method (0 to cancel): ");
+
+    var method = Console.ReadLine();
+    if (method == "0") { Console.WriteLine("Payment cancelled."); return; }
+
+    var methodName = method switch
+    {
+        "1" => "Credit / Debit Card",
+        "2" => "UPI",
+        "3" => "Net Banking",
+        _   => null
+    };
+
+    if (methodName == null) { Console.WriteLine("Invalid method."); return; }
+
+    Console.WriteLine($"\nProcessing Rs.{booking.TotalPrice:F2} via {methodName}...");
+
+    var resp = await _client.PostAsJsonAsync("payment", new PaymentCreateDto
+    {
+        BookingId = booking.Id,
+        Amount    = booking.TotalPrice
+    });
+
+    var body = await resp.Content.ReadAsStringAsync();
+
+    if (!resp.IsSuccessStatusCode)
+    {
+        Console.WriteLine("Payment FAILED");
+        Console.WriteLine("Reason : " + body);
+        Console.WriteLine("Booking remains Pending. Retry from My Bookings.");
+        return;
+    }
+
+    // Deserialize payment response
+    var payment = JsonSerializer.Deserialize<PaymentDto>(body, _json);
+
+    // Refresh booking from server so Payment is attached
+    var updatedBooking = await _client.GetFromJsonAsync<BookingDto>(
+        $"booking/{booking.Id}", _json);
+
+    Console.WriteLine("Payment SUCCESSFUL");
+    Console.WriteLine($"  Payment ID : {payment!.Id}");
+    Console.WriteLine($"  Amount     : Rs.{payment.Amount:F2}");
+    Console.WriteLine($"  Method     : {methodName}");
+    Console.WriteLine($"  Status     : {payment.Status}");
+    Console.WriteLine("  Booking    : CONFIRMED");
+
+    // Update local object so menus show correct status
+    if (updatedBooking != null)
+    {
+        booking.Payment = updatedBooking.Payment;
+        booking.Status  = updatedBooking.Status;
+    }
+
+    Console.WriteLine("\n--- UPDATED BOOKING ---");
+    PrintBookingBreakdown(updatedBooking ?? booking);
+}
+
 
     private static async Task ViewReceipt(BookingDto[] bookings)
     {
@@ -371,49 +400,6 @@ class Program
         Console.WriteLine($"  Paid       : Rs.{booking.Payment.Amount:F2}");
         Console.WriteLine($"  Status     : {booking.Payment.Status}");
         Console.WriteLine("  ---------------");
-    }
-
-    private static async Task RequestRefund(BookingDto[] bookings)
-    {
-        var refundable = bookings
-            .Where(b => b.Payment?.Status == PaymentStatus.Success
-                     && b.Status == BookingStatus.Confirmed)
-            .ToArray();
-
-        if (refundable.Length == 0)
-        {
-            Console.WriteLine("No refundable bookings.");
-            Console.WriteLine("Only Confirmed bookings with a successful payment qualify.");
-            return;
-        }
-
-        Console.WriteLine("\n--- REFUNDABLE BOOKINGS ---");
-        for (int i = 0; i < refundable.Length; i++)
-        {
-            var b = refundable[i];
-            Console.WriteLine($"  {i + 1}. Booking ID:{b.Id} | " +
-                              $"{b.StartDate:yyyy-MM-dd} -> {b.EndDate:yyyy-MM-dd} | " +
-                              $"Paid: Rs.{b.Payment!.Amount:F2}");
-        }
-
-        Console.Write("\nEnter number (0 to back): ");
-        if (!int.TryParse(Console.ReadLine(), out var choice) || choice == 0) return;
-        if (choice < 1 || choice > refundable.Length) { Console.WriteLine("Invalid."); return; }
-
-        var selected = refundable[choice - 1];
-
-        Console.Write($"\nRefund Rs.{selected.Payment!.Amount:F2} for Booking ID {selected.Id}? (y/n): ");
-        if (Console.ReadLine()?.ToLower() != "y") return;
-
-        var resp = await _client.PostAsync($"payment/{selected.Payment.Id}/refund", null);
-
-        if (resp.IsSuccessStatusCode)
-        {
-            Console.WriteLine($"Refund of Rs.{selected.Payment.Amount:F2} processed.");
-            Console.WriteLine("Payment -> Refunded | Booking -> Cancelled");
-        }
-        else
-            Console.WriteLine("Refund failed: " + await resp.Content.ReadAsStringAsync());
     }
 
     private static async Task CancelMyBooking(BookingDto[] bookings)
